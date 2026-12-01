@@ -206,8 +206,8 @@ describe('Subscriber Key Engine & Individual Revocation (Test 9)', () => {
     expect(relayCall.status).toBe(200);
   });
 
-  it('supersedes previous active subscriber when same FCM token initializes again', async () => {
-    // Mint subscriber A and B on same channel
+  it('blocks fcmToken-only auto-revocation and supersedes only when authorized via replacesSubscriberId', async () => {
+    // Mint subscriber A and B on same channel (without replacesSubscriberId)
     const subA = await request(testEnv.ctx.app)
       .post(`/api/v1/channels/${channelId}/subscribers/keys`)
       .set('Authorization', `Bearer ${relayKey}`);
@@ -221,35 +221,73 @@ describe('Subscriber Key Engine & Individual Revocation (Test 9)', () => {
       .set('Authorization', `Bearer ${subA.body.apiKey}`)
       .send({ fcmToken: 'fcm_phone_xyz', deviceName: 'My Phone' });
 
-    // Channel has 1 subscriber (plus sub2 from previous test)
     const chAfterA = await request(testEnv.ctx.app)
       .get(`/admin/api/channels/${channelId}`)
       .set('Cookie', authCookie);
     const countA = chAfterA.body.subscriberCount;
 
-    // Init B with SAME token "fcm_phone_xyz"
+    // Init B with SAME token "fcm_phone_xyz" but WITHOUT replacesSubscriberId -> must NOT revoke A
     await request(testEnv.ctx.app)
       .post(`/api/v1/channels/${channelId}/subscribers/init`)
       .set('Authorization', `Bearer ${subB.body.apiKey}`)
-      .send({ fcmToken: 'fcm_phone_xyz', deviceName: 'My Phone' });
+      .send({ fcmToken: 'fcm_phone_xyz', deviceName: 'Spoofed Phone' });
 
-    // Count must not increase because A was superseded
     const chAfterB = await request(testEnv.ctx.app)
       .get(`/admin/api/channels/${channelId}`)
       .set('Cookie', authCookie);
-    expect(chAfterB.body.subscriberCount).toBe(countA);
+    expect(chAfterB.body.subscriberCount).toBe(countA + 1);
 
-    // Sub A key is now revoked (401)
-    const checkA = await request(testEnv.ctx.app)
+    // Sub A remains active (200)
+    const checkAStillActive = await request(testEnv.ctx.app)
       .get(`/api/v1/channels/${channelId}`)
       .set('Authorization', `Bearer ${subA.body.apiKey}`);
-    expect(checkA.status).toBe(401);
+    expect(checkAStillActive.status).toBe(200);
 
-    // Sub B key is active (200)
-    const checkB = await request(testEnv.ctx.app)
+    // Mint C explicitly replacing A
+    const subC = await request(testEnv.ctx.app)
+      .post(`/api/v1/channels/${channelId}/subscribers/keys`)
+      .set('Authorization', `Bearer ${relayKey}`)
+      .send({ replacesSubscriberId: subA.body.subscriberId });
+    expect(subC.status).toBe(201);
+    expect(subC.body.replacesSubscriberId).toBe(subA.body.subscriberId);
+
+    const revokedCallsBefore = testEnv.mockPush.revokedCalls.length;
+
+    // Init C with a brand-new FCM token (simulating reinstall) -> revokes A
+    const initC = await request(testEnv.ctx.app)
+      .post(`/api/v1/channels/${channelId}/subscribers/init`)
+      .set('Authorization', `Bearer ${subC.body.apiKey}`)
+      .send({ fcmToken: 'fcm_reinstalled_new', deviceName: 'Reinstalled Phone' });
+    expect(initC.status).toBe(200);
+
+    // Count remains countA + 1 because A was replaced by C
+    const chAfterC = await request(testEnv.ctx.app)
+      .get(`/admin/api/channels/${channelId}`)
+      .set('Cookie', authCookie);
+    expect(chAfterC.body.subscriberCount).toBe(countA + 1);
+
+    // Sub A key is now revoked (401) and received a channel_revoked push
+    const checkARevoked = await request(testEnv.ctx.app)
       .get(`/api/v1/channels/${channelId}`)
-      .set('Authorization', `Bearer ${subB.body.apiKey}`);
-    expect(checkB.status).toBe(200);
+      .set('Authorization', `Bearer ${subA.body.apiKey}`);
+    expect(checkARevoked.status).toBe(401);
+
+    expect(testEnv.mockPush.revokedCalls.length).toBe(revokedCallsBefore + 1);
+    expect(testEnv.mockPush.revokedCalls[revokedCallsBefore].tokens).toEqual(['fcm_phone_xyz']);
+    expect(testEnv.mockPush.revokedCalls[revokedCallsBefore].subscriberId).toBe(subA.body.subscriberId);
+
+    // Sub C key is active (200)
+    const checkC = await request(testEnv.ctx.app)
+      .get(`/api/v1/channels/${channelId}`)
+      .set('Authorization', `Bearer ${subC.body.apiKey}`);
+    expect(checkC.status).toBe(200);
+
+    // Minting with an already-revoked or non-existent replacesSubscriberId fails with 404
+    const badReplace = await request(testEnv.ctx.app)
+      .post(`/api/v1/channels/${channelId}/subscribers/keys`)
+      .set('Authorization', `Bearer ${relayKey}`)
+      .send({ replacesSubscriberId: subA.body.subscriberId });
+    expect(badReplace.status).toBe(404);
   });
 
   it('subscriber can silence channel or specific app and clear silences', async () => {

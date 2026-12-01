@@ -112,6 +112,22 @@ fun ShareSubscriberQrDialog(
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center
                 )
+                if (!qrState.replacesDeviceName.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Replacing device: ${qrState.replacesDeviceName}. Its old key will be revoked automatically once this QR is scanned.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(12.dp))
                 Image(
                     bitmap = qrState.bitmap.asImageBitmap(),

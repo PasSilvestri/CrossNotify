@@ -16,6 +16,7 @@ import type { PushService } from '../../services/pushService.js';
 
 const MintSubscriberKeySchema = z.object({
   allowActions: z.boolean().optional().default(true),
+  replacesSubscriberId: z.string().trim().min(1).max(128).optional(),
 }).optional().default({ allowActions: true });
 
 const UpdateSubscriberPermissionsSchema = z.object({
@@ -68,7 +69,8 @@ export function createDeviceSubscribersRouter(
         }
         const result = subscriberService.mintSubscriberKey(
           String(req.params.channelId),
-          parsed.data.allowActions
+          parsed.data.allowActions,
+          parsed.data.replacesSubscriberId
         );
         res.status(201).json(result);
       } catch (err) {
@@ -90,12 +92,27 @@ export function createDeviceSubscribersRouter(
         }
 
         const keyHash = sha256Hex(rawKey);
-        const result = subscriberService.initSubscriber(
+        const { replacedSubscriber, ...publicResult } = subscriberService.initSubscriber(
           keyHash,
           req.body,
           String(req.params.channelId)
         );
-        res.json(result);
+
+        if (
+          replacedSubscriber?.fcmToken &&
+          !replacedSubscriber.fcmToken.startsWith('fcm_pending_')
+        ) {
+          const channel = channelService.getChannelById(publicResult.channelId);
+          if (channel) {
+            pushService
+              .sendChannelRevoked(channel, [replacedSubscriber.fcmToken], replacedSubscriber.subscriberId)
+              .catch((err) => {
+                console.error('[subscribers] Error sending channel_revoked push to replaced subscriber:', err);
+              });
+          }
+        }
+
+        res.json(publicResult);
       } catch (err) {
         next(err);
       }

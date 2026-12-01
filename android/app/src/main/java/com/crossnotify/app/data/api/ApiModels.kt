@@ -93,7 +93,8 @@ data class PublishNotificationResponse(
 
 @Serializable
 data class MintSubscriberKeyRequest(
-    val allowActions: Boolean = true
+    val allowActions: Boolean = true,
+    val replacesSubscriberId: String? = null
 )
 
 @Serializable
@@ -101,7 +102,8 @@ data class MintSubscriberKeyResponse(
     val subscriberId: String,
     val apiKey: String,
     val expiresAt: Long,
-    val allowActions: Boolean = true
+    val allowActions: Boolean = true,
+    val replacesSubscriberId: String? = null
 )
 
 @Serializable

@@ -44,6 +44,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.crossnotify.app.data.api.SubscriberDeviceDto
 import com.crossnotify.app.data.db.RelayChannelEntity
 import com.crossnotify.app.qr.ParsedQrPayload
 import com.crossnotify.app.ui.components.QrConfirmationDialog
@@ -73,8 +74,8 @@ class MainActivity : AppCompatActivity() {
                 val viewModel: MainViewModel = hiltViewModel()
                 MainAppScaffold(
                     viewModel = viewModel,
-                    onAuthenticateForSubscriberQr = { channel ->
-                        authenticateAndGenerateSubscriberQr(channel, viewModel)
+                    onAuthenticateForSubscriberQr = { channel, replacesSub ->
+                        authenticateAndGenerateSubscriberQr(channel, viewModel, replacesSub)
                     }
                 )
             }
@@ -87,7 +88,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun authenticateAndGenerateSubscriberQr(
         channel: RelayChannelEntity,
-        viewModel: MainViewModel
+        viewModel: MainViewModel,
+        replacesSubscriber: SubscriberDeviceDto? = null
     ) {
         val biometricManager = BiometricManager.from(this)
         val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -99,7 +101,14 @@ class MainActivity : AppCompatActivity() {
         val canAuth = biometricManager.canAuthenticate(authenticators)
         if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
             // If no lockscreen / biometrics are enrolled on this device (e.g. emulator), proceed directly
-            viewModel.generateShareSubscriberQr(channel)
+            viewModel.generateShareSubscriberQr(
+                channel = channel,
+                replacesSubscriberId = replacesSubscriber?.subscriberId,
+                replacesDeviceName = replacesSubscriber?.deviceName?.takeIf { it.isNotBlank() }
+                    ?: replacesSubscriber?.deviceModel?.takeIf { it.isNotBlank() }
+                    ?: replacesSubscriber?.subscriberId?.take(8),
+                initialAllowActions = replacesSubscriber?.allowActions ?: true
+            )
             return
         }
 
@@ -110,7 +119,14 @@ class MainActivity : AppCompatActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
-                    viewModel.generateShareSubscriberQr(channel)
+                    viewModel.generateShareSubscriberQr(
+                        channel = channel,
+                        replacesSubscriberId = replacesSubscriber?.subscriberId,
+                        replacesDeviceName = replacesSubscriber?.deviceName?.takeIf { it.isNotBlank() }
+                            ?: replacesSubscriber?.deviceModel?.takeIf { it.isNotBlank() }
+                            ?: replacesSubscriber?.subscriberId?.take(8),
+                        initialAllowActions = replacesSubscriber?.allowActions ?: true
+                    )
                 }
             }
         )
@@ -135,7 +151,7 @@ class MainActivity : AppCompatActivity() {
 @Composable
 private fun MainAppScaffold(
     viewModel: MainViewModel,
-    onAuthenticateForSubscriberQr: (RelayChannelEntity) -> Unit
+    onAuthenticateForSubscriberQr: (RelayChannelEntity, SubscriberDeviceDto?) -> Unit
 ) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }

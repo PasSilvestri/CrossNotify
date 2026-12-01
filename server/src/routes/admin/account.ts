@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { LIMITS } from '../../constants.js';
 import { validateBody } from '../../middleware/validate.js';
+import { authLimiter } from '../../middleware/rateLimits.js';
 import { requireAdmin, type AdminRequest } from '../../middleware/requireAdmin.js';
 import type { AuthService } from '../../services/authService.js';
 
@@ -13,7 +14,7 @@ const PasswordUpdateSchema = z.object({
 export function createAccountRouter(authService: AuthService): Router {
   const router = Router();
 
-  router.put('/password', requireAdmin(authService), validateBody(PasswordUpdateSchema), async (req: AdminRequest, res, next) => {
+  router.put('/password', authLimiter, requireAdmin(authService), validateBody(PasswordUpdateSchema), async (req: AdminRequest, res, next) => {
     try {
       const { currentPassword, newPassword } = req.body;
       const admin = await authService.authenticate(req.admin!.username, currentPassword);

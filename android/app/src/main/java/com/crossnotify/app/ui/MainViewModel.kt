@@ -54,6 +54,7 @@ data class GeneratedSubscriberQrState(
     val expiresAtMs: Long,
     val allowActions: Boolean = true,
     val isUpdatingPermissions: Boolean = false,
+    val replacesDeviceName: String? = null,
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
@@ -303,14 +304,20 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun generateShareSubscriberQr(channel: RelayChannelEntity) {
+    fun generateShareSubscriberQr(
+        channel: RelayChannelEntity,
+        replacesSubscriberId: String? = null,
+        replacesDeviceName: String? = null,
+        initialAllowActions: Boolean = true
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
             runCatching {
                 withContext(Dispatchers.IO) {
                     val minted = repository.createSubscriberPairingQrPayload(
                         channelId = channel.channelId,
-                        allowActions = true
+                        allowActions = initialAllowActions,
+                        replacesSubscriberId = replacesSubscriberId
                     )
                     val encoded = QrPayloadParser.encodeSubscriberQr(minted.qrPayload)
                     val bitmap = QrCodeGenerator.generateBitmap(encoded, 768)
@@ -322,7 +329,8 @@ class MainViewModel @Inject constructor(
                         bitmap = bitmap,
                         payloadJson = encoded,
                         expiresAtMs = minted.expiresAt,
-                        allowActions = minted.qrPayload.channel.allowActions
+                        allowActions = minted.qrPayload.channel.allowActions,
+                        replacesDeviceName = replacesDeviceName
                     )
                 }
             }.onSuccess { state ->

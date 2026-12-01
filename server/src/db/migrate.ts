@@ -218,4 +218,35 @@ export function runMigrations(db: Database.Database): void {
     applyMigration6();
     console.log('[db] Applied migration 006_init_retry_nonce.sql');
   }
+
+  // Migration 7
+  if (!appliedSet.has(7)) {
+    let sql: string | null = null;
+    const candidatePaths = [
+      path.join(__dirname, 'migrations', '007_replaces_subscriber_id.sql'),
+      path.join(process.cwd(), 'src', 'db', 'migrations', '007_replaces_subscriber_id.sql'),
+      path.join(process.cwd(), 'migrations', '007_replaces_subscriber_id.sql'),
+    ];
+
+    for (const p of candidatePaths) {
+      if (fs.existsSync(p)) {
+        sql = fs.readFileSync(p, 'utf8');
+        break;
+      }
+    }
+
+    if (!sql) {
+      sql = `
+        ALTER TABLE subscribers ADD COLUMN replaces_subscriber_id TEXT;
+      `;
+    }
+
+    const applyMigration7 = db.transaction(() => {
+      db.exec(sql!);
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(7, Date.now());
+    });
+
+    applyMigration7();
+    console.log('[db] Applied migration 007_replaces_subscriber_id.sql');
+  }
 }

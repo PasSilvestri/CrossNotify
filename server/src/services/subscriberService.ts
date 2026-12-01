@@ -18,6 +18,7 @@ export interface SubscriberRow {
   delivery_mode: 'battery_saver' | 'immediate_preview';
   allow_actions: number;
   init_retry_nonce_hash: string | null;
+  replaces_subscriber_id: string | null;
   created_at: number;
   activated_at: number | null;
   revoked_at: number | null;
@@ -38,8 +39,9 @@ export class SubscriberService {
 
   mintSubscriberKey(
     channelId: string,
-    allowActions = true
-  ): { subscriberId: string; apiKey: string; expiresAt: number; allowActions: boolean } {
+    allowActions = true,
+    replacesSubscriberId?: string
+  ): { subscriberId: string; apiKey: string; expiresAt: number; allowActions: boolean; replacesSubscriberId?: string } {
     const channel = this.db.prepare('SELECT status FROM channels WHERE channel_id = ?').get(channelId) as
       | { status: string }
       | undefined;
@@ -51,6 +53,21 @@ export class SubscriberService {
       throw { status: 409, code: 'channel_not_active', message: 'Channel must be active to mint subscriber keys' };
     }
 
+    if (replacesSubscriberId) {
+      const target = this.db.prepare(`
+        SELECT subscriber_id FROM subscribers
+        WHERE channel_id = ? AND subscriber_id = ? AND status = 'active'
+      `).get(channelId, replacesSubscriberId) as { subscriber_id: string } | undefined;
+
+      if (!target) {
+        throw {
+          status: 404,
+          code: 'subscriber_not_found',
+          message: 'Target subscriber to replace was not found or is not active',
+        };
+      }
+    }
+
     const subscriberId = crypto.randomUUID();
     const { apiKey, hash, prefix } = generateSubscriberKey();
     const now = Date.now();
@@ -60,15 +77,16 @@ export class SubscriberService {
     this.db.prepare(`
       INSERT INTO subscribers (
         channel_id, subscriber_id, api_key_hash, api_key_prefix,
-        status, pending_expires_at, allow_actions, created_at
-      ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
-    `).run(channelId, subscriberId, hash, prefix, expiresAt, allowActionsInt, now);
+        status, pending_expires_at, allow_actions, replaces_subscriber_id, created_at
+      ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+    `).run(channelId, subscriberId, hash, prefix, expiresAt, allowActionsInt, replacesSubscriberId || null, now);
 
     return {
       subscriberId,
       apiKey,
       expiresAt,
       allowActions,
+      ...(replacesSubscriberId ? { replacesSubscriberId } : {}),
     };
   }
 
@@ -111,6 +129,7 @@ export class SubscriberService {
     channelName: string;
     deliveryMode: 'battery_saver' | 'immediate_preview';
     allowActions: boolean;
+    replacedSubscriber?: { subscriberId: string; fcmToken: string | null } | null;
   } {
     const subscriber = this.db.prepare('SELECT * FROM subscribers WHERE api_key_hash = ?').get(apiKeyHash) as
       | SubscriberRow
@@ -134,19 +153,32 @@ export class SubscriberService {
 
     const now = Date.now();
     const deliveryMode = body.deliveryMode || 'battery_saver';
+    let replacedSubscriber: { subscriberId: string; fcmToken: string | null } | null = null;
 
     if (subscriber.status === 'pending') {
       if (subscriber.pending_expires_at && subscriber.pending_expires_at < now) {
         throw { status: 410, code: 'provisioning_expired', message: 'Subscriber provisioning key has expired' };
       }
 
-      // If this device/token already has an active subscription for this channel,
-      // revoke the prior one so the channel never accumulates duplicate active subscriptions for the same device
-      if (body.fcmToken) {
-        this.db.prepare(`
-          UPDATE subscribers SET status = 'revoked', revoked_at = ?
-          WHERE channel_id = ? AND fcm_token = ? AND status = 'active' AND id != ?
-        `).run(now, subscriber.channel_id, body.fcmToken, subscriber.id);
+      // Only supersede a prior subscriber if explicitly authorized by the relay via replaces_subscriber_id
+      if (subscriber.replaces_subscriber_id) {
+        const target = this.db.prepare(`
+          SELECT subscriber_id, fcm_token FROM subscribers
+          WHERE channel_id = ? AND subscriber_id = ? AND status = 'active' AND id != ?
+        `).get(subscriber.channel_id, subscriber.replaces_subscriber_id, subscriber.id) as
+          | { subscriber_id: string; fcm_token: string | null }
+          | undefined;
+
+        if (target) {
+          this.db.prepare(`
+            UPDATE subscribers SET status = 'revoked', revoked_at = ?
+            WHERE channel_id = ? AND subscriber_id = ? AND status = 'active'
+          `).run(now, subscriber.channel_id, target.subscriber_id);
+          replacedSubscriber = {
+            subscriberId: target.subscriber_id,
+            fcmToken: target.fcm_token,
+          };
+        }
       }
 
       const retryNonceHash = body.retryNonce ? sha256Hex(body.retryNonce) : null;
@@ -225,6 +257,7 @@ export class SubscriberService {
       channelName: channel.name,
       deliveryMode,
       allowActions: subscriber.allow_actions !== 0,
+      replacedSubscriber,
     };
   }
 

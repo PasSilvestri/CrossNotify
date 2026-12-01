@@ -287,7 +287,8 @@ class CrossNotifyRepository @Inject constructor(
      */
     suspend fun createSubscriberPairingQrPayload(
         channelId: String,
-        allowActions: Boolean = true
+        allowActions: Boolean = true,
+        replacesSubscriberId: String? = null
     ): MintedSubscriberQrResult {
         val channel = relayChannelDao.getById(channelId)
             ?: throw IllegalStateException("Relay channel not found")
@@ -307,7 +308,10 @@ class CrossNotifyRepository @Inject constructor(
             service.mintSubscriberKey(
                 authHeader = apiClient.bearerHeader(relayApiKey),
                 channelId = channel.channelId,
-                body = MintSubscriberKeyRequest(allowActions = allowActions)
+                body = MintSubscriberKeyRequest(
+                    allowActions = allowActions,
+                    replacesSubscriberId = replacesSubscriberId
+                )
             )
         )
 
@@ -548,6 +552,7 @@ class CrossNotifyRepository @Inject constructor(
         for (item in parsed) {
             if (item.id.isBlank()) continue
             inboxDao.markHandled(
+                channelId = channelId,
                 notificationId = item.id,
                 handledAt = item.at ?: now,
                 handledReason = item.r ?: "dismissed"
@@ -674,7 +679,7 @@ class CrossNotifyRepository @Inject constructor(
                 )
             )
             val handledAt = if (response.handledAt > 0L) response.handledAt else System.currentTimeMillis()
-            inboxDao.markHandled(notificationId, handledAt, response.handledReason)
+            inboxDao.markHandled(channelId, notificationId, handledAt, response.handledReason)
             inboxDao.markRead(notificationId, handledAt)
             notificationHelper.cancelRelayedNotification(notificationId)
             RemoteActionOutcome.Executed(handledAt)
@@ -682,7 +687,7 @@ class CrossNotifyRepository @Inject constructor(
             when {
                 apiErr.httpCode == 409 && apiErr.errorCode == "already_handled" -> {
                     val now = System.currentTimeMillis()
-                    inboxDao.markHandled(notificationId, now, "dismissed")
+                    inboxDao.markHandled(channelId, notificationId, now, "dismissed")
                     notificationHelper.cancelRelayedNotification(notificationId)
                     RemoteActionOutcome.AlreadyHandled(now, "dismissed")
                 }
@@ -1066,14 +1071,13 @@ class CrossNotifyRepository @Inject constructor(
      * Firebase senderId of the server bound to [channelId].
      */
     suspend fun verifyPushSenderForChannel(channelId: String, senderId: String?): Boolean {
+        if (senderId.isNullOrBlank()) return false
         val serverId = subscriptionDao.getById(channelId)?.serverId
             ?: relayChannelDao.getById(channelId)?.serverId
             ?: return false
         val server = serverDao.getById(serverId) ?: return false
-        if (!senderId.isNullOrBlank() && server.fbSenderId.isNotBlank()) {
-            return server.fbSenderId == senderId
-        }
-        return true
+        if (server.fbSenderId.isBlank()) return false
+        return server.fbSenderId == senderId
     }
 
     /**
@@ -1101,15 +1105,17 @@ class CrossNotifyRepository @Inject constructor(
 
         val server = serverDao.getById(channel.serverId)
         if (server != null && channel.apiKeyEnc.isNotBlank()) {
-            val stillActiveOnServer = runCatching {
+            val confirmedRevoked = runCatching {
                 val relayApiKey = cryptoManager.unwrapString(channel.apiKeyEnc)
                 val service = apiClient.serviceFor(server.url, server.insecureHttpAccepted)
                 val response = service.getChannelInfo(apiClient.bearerHeader(relayApiKey), channelId)
-                response.isSuccessful && response.body()?.status != "revoked"
+                response.code() == 401 ||
+                    response.code() == 403 ||
+                    (response.isSuccessful && response.body()?.status == "revoked")
             }.getOrDefault(false)
 
-            if (stillActiveOnServer) {
-                Log.w(TAG, "Ignored unverified channel_revoked push for active relay channel $channelId")
+            if (!confirmedRevoked) {
+                Log.w(TAG, "Ignored unverified channel_revoked push for relay channel $channelId (active or server unreachable)")
                 return
             }
         }
@@ -1202,15 +1208,17 @@ class CrossNotifyRepository @Inject constructor(
         }
         val server = serverDao.getById(sub.serverId)
         if (server != null && sub.apiKeyEnc.isNotBlank()) {
-            val stillActiveOnServer = runCatching {
+            val confirmedRevoked = runCatching {
                 val subApiKey = cryptoManager.unwrapString(sub.apiKeyEnc)
                 val service = apiClient.serviceFor(server.url, server.insecureHttpAccepted)
                 val response = service.getChannelInfo(apiClient.bearerHeader(subApiKey), channelId)
-                response.isSuccessful && response.body()?.status != "revoked"
+                response.code() == 401 ||
+                    response.code() == 403 ||
+                    (response.isSuccessful && response.body()?.status == "revoked")
             }.getOrDefault(false)
 
-            if (stillActiveOnServer) {
-                Log.w(TAG, "Ignored unverified channel_revoked push for active channel $channelId")
+            if (!confirmedRevoked) {
+                Log.w(TAG, "Ignored unverified channel_revoked push for channel $channelId (active or server unreachable)")
                 return
             }
         }
@@ -1274,7 +1282,7 @@ class CrossNotifyRepository @Inject constructor(
         val existingInbox = inboxDao.getById(notificationId)
         if (existingInbox != null) {
             if (handledAt != null && existingInbox.handledAt == null) {
-                inboxDao.markHandled(notificationId, handledAt, handledReason)
+                inboxDao.markHandled(channelId, notificationId, handledAt, handledReason)
                 notificationHelper.cancelRelayedNotification(notificationId)
             }
             if (updateSyncCursor && receivedAt > 0L) {

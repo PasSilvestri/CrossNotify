@@ -156,8 +156,8 @@ interface InboxDao {
     @Query("UPDATE inbox SET readAt = :readAt WHERE notificationId = :notificationId AND readAt IS NULL")
     suspend fun markRead(notificationId: String, readAt: Long)
 
-    @Query("UPDATE inbox SET handledAt = :handledAt, handledReason = :handledReason WHERE notificationId = :notificationId AND handledAt IS NULL")
-    suspend fun markHandled(notificationId: String, handledAt: Long, handledReason: String?)
+    @Query("UPDATE inbox SET handledAt = :handledAt, handledReason = :handledReason WHERE channelId = :channelId AND notificationId = :notificationId AND handledAt IS NULL")
+    suspend fun markHandled(channelId: String, notificationId: String, handledAt: Long, handledReason: String?)
 
     @Query("UPDATE inbox SET readAt = :readAt WHERE channelId = :channelId AND readAt IS NULL")
     suspend fun markChannelRead(channelId: String, readAt: Long)

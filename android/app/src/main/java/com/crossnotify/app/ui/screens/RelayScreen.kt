@@ -86,7 +86,7 @@ import java.util.Date
 fun RelayScreen(
     viewModel: MainViewModel,
     onScanRelayQr: () -> Unit,
-    onShareSubscriberQrWithBiometric: (RelayChannelEntity) -> Unit
+    onShareSubscriberQrWithBiometric: (RelayChannelEntity, SubscriberDeviceDto?) -> Unit
 ) {
     val channels by viewModel.relayChannels.collectAsState()
     val servers by viewModel.servers.collectAsState()
@@ -120,7 +120,10 @@ fun RelayScreen(
             onTestConnection = { onResult ->
                 viewModel.testRelayConnection(selectedChannel.channelId, onResult)
             },
-            onShareQr = { onShareSubscriberQrWithBiometric(selectedChannel) },
+            onShareQr = { onShareSubscriberQrWithBiometric(selectedChannel, null) },
+            onReplaceSubscriberQr = { sub ->
+                onShareSubscriberQrWithBiometric(selectedChannel, sub)
+            },
             onToggleSubscriberActions = { subscriberId, allow ->
                 viewModel.updateRelaySubscriberAllowActions(
                     channelId = selectedChannel.channelId,
@@ -319,7 +322,7 @@ fun RelayScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            IconButton(onClick = { onShareSubscriberQrWithBiometric(channel) }) {
+                            IconButton(onClick = { onShareSubscriberQrWithBiometric(channel, null) }) {
                                 Icon(
                                     imageVector = Icons.Default.QrCode2,
                                     contentDescription = "Share with subscriber"
@@ -388,6 +391,7 @@ private fun RelayChannelDetailContent(
     onRefreshInfo: () -> Unit,
     onTestConnection: ((ConnectionTestResult) -> Unit) -> Unit,
     onShareQr: () -> Unit,
+    onReplaceSubscriberQr: (SubscriberDeviceDto) -> Unit,
     onToggleSubscriberActions: (subscriberId: String, allowActions: Boolean) -> Unit,
     onToggleSendAppName: (Boolean) -> Unit,
     onChangeFilterMode: (String) -> Unit,
@@ -645,6 +649,19 @@ private fun RelayChannelDetailContent(
                                                     onToggleSubscriberActions(sub.subscriberId, allow)
                                                 }
                                             )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        OutlinedButton(
+                                            onClick = { onReplaceSubscriberQr(sub) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.QrCode2,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Replace / Re-pair Device")
                                         }
                                     }
                                 }

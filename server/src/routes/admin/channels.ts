@@ -94,6 +94,20 @@ export function createAdminChannelsRouter(
 
       // If permanent delete is requested or channel was already revoked, purge it completely
       if (req.query.permanent === 'true' || channel.status === 'revoked') {
+        if (channel.status === 'active') {
+          const activeSubscriberTokens = channelService.getActiveSubscriberTokens(channelId);
+          const relayFcmToken =
+            channel.fcm_token && !channel.fcm_token.startsWith('fcm_pending_') ? channel.fcm_token : null;
+          const allTokens = [...activeSubscriberTokens];
+          if (relayFcmToken && !allTokens.includes(relayFcmToken)) {
+            allTokens.push(relayFcmToken);
+          }
+          if (allTokens.length > 0) {
+            pushService.sendChannelRevoked(channel, allTokens).catch((err) => {
+              console.error('[channels] Error sending channel_revoked push on permanent delete:', err);
+            });
+          }
+        }
         channelService.deleteChannel(channelId);
         res.json({ status: 'ok', deleted: true });
         return;
