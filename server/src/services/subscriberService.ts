@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { generateSubscriberKey } from '../crypto/tokens.js';
+import { generateSubscriberKey, sha256Hex, timingSafeEqualHex } from '../crypto/tokens.js';
 import { TTLS } from '../constants.js';
 
 export interface SubscriberRow {
@@ -17,6 +17,7 @@ export interface SubscriberRow {
   app_version: string | null;
   delivery_mode: 'battery_saver' | 'immediate_preview';
   allow_actions: number;
+  init_retry_nonce_hash: string | null;
   created_at: number;
   activated_at: number | null;
   revoked_at: number | null;
@@ -29,6 +30,7 @@ export interface SubscriberInitInput {
   deviceModel?: string;
   appVersion?: string;
   deliveryMode?: 'battery_saver' | 'immediate_preview';
+  retryNonce?: string;
 }
 
 export class SubscriberService {
@@ -147,6 +149,8 @@ export class SubscriberService {
         `).run(now, subscriber.channel_id, body.fcmToken, subscriber.id);
       }
 
+      const retryNonceHash = body.retryNonce ? sha256Hex(body.retryNonce) : null;
+
       this.db.prepare(`
         UPDATE subscribers SET
           status = 'active',
@@ -157,7 +161,8 @@ export class SubscriberService {
           delivery_mode = ?,
           activated_at = ?,
           pending_expires_at = NULL,
-          last_seen_at = ?
+          last_seen_at = ?,
+          init_retry_nonce_hash = ?
         WHERE id = ?
       `).run(
         body.fcmToken,
@@ -167,9 +172,32 @@ export class SubscriberService {
         deliveryMode,
         now,
         now,
+        retryNonceHash,
         subscriber.id
       );
     } else if (subscriber.status === 'active') {
+      // Allow idempotent retry only for the matching retryNonce and FCM token within the initial 15-minute window
+      const providedNonceHash = body.retryNonce ? sha256Hex(body.retryNonce) : null;
+      const nonceMatches =
+        providedNonceHash !== null &&
+        subscriber.init_retry_nonce_hash !== null &&
+        timingSafeEqualHex(providedNonceHash, subscriber.init_retry_nonce_hash);
+
+      if (!nonceMatches || !body.fcmToken || subscriber.fcm_token !== body.fcmToken) {
+        throw {
+          status: 409,
+          code: 'subscriber_already_active',
+          message: 'Subscriber key is already activated on another device',
+        };
+      }
+      if (now > subscriber.created_at + TTLS.PENDING_SUBSCRIBER_MS) {
+        throw {
+          status: 409,
+          code: 'init_window_expired',
+          message: 'Subscriber initialization retry window has expired',
+        };
+      }
+
       // Idempotent update
       this.db.prepare(`
         UPDATE subscribers SET

@@ -217,6 +217,8 @@ class CrossNotifyRepository @Inject constructor(
         }
 
         // 2. Call POST /api/v1/relay/init
+        val nonceScope = "relay:${payload.channel.id}:${payload.apiKey}"
+        val retryNonce = appPreferences.getOrCreateInitRetryNonce(nonceScope)
         val service = apiClient.serviceFor(normalizedUrl, allowHttp)
         val initResponse = apiClient.unwrapResponse(
             service.initRelay(
@@ -226,7 +228,8 @@ class CrossNotifyRepository @Inject constructor(
                     deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
                     osVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
                     appVersion = BuildConfig.VERSION_NAME,
-                    fcmToken = fcmToken
+                    fcmToken = fcmToken,
+                    retryNonce = retryNonce
                 )
             )
         )
@@ -274,6 +277,7 @@ class CrossNotifyRepository @Inject constructor(
             createdAt = existingChannel?.createdAt ?: now
         )
         relayChannelDao.upsert(channelEntity)
+        appPreferences.clearInitRetryNonce(nonceScope)
         return channelEntity
     }
 
@@ -846,6 +850,8 @@ class CrossNotifyRepository @Inject constructor(
         }
 
         // 2. Call POST /api/v1/channels/:id/subscribers/init
+        val nonceScope = "sub:${payload.channel.id}:${payload.apiKey}"
+        val retryNonce = appPreferences.getOrCreateInitRetryNonce(nonceScope)
         val service = apiClient.serviceFor(normalizedUrl, allowHttp)
         val initResponse = apiClient.unwrapResponse(
             service.initSubscriber(
@@ -856,7 +862,8 @@ class CrossNotifyRepository @Inject constructor(
                     deviceName = appPreferences.deviceName.value,
                     deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
                     appVersion = BuildConfig.VERSION_NAME,
-                    deliveryMode = deliveryMode
+                    deliveryMode = deliveryMode,
+                    retryNonce = retryNonce
                 )
             )
         )
@@ -894,6 +901,7 @@ class CrossNotifyRepository @Inject constructor(
             status = "active"
         )
         subscriptionDao.upsert(subscription)
+        appPreferences.clearInitRetryNonce(nonceScope)
         appPreferences.setSubscriberLastSyncedAppVersion(subscription.channelId, BuildConfig.VERSION_NAME)
         notificationHelper.ensureSubscriptionChannel(subscription)
 

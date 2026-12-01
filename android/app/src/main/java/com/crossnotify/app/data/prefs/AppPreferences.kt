@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,6 +38,7 @@ class AppPreferences @Inject constructor(
         private const val KEY_SILENCE_CHANNEL_PREFIX = "silence_channel_"
         private const val KEY_SILENCE_APPS_PREFIX = "silence_apps_"
         private const val KEY_RETENTION_MS_PREFIX = "retention_ms_"
+        private const val KEY_INIT_NONCE_PREFIX = "init_nonce_"
 
         fun defaultDeviceName(): String {
             val manufacturer = Build.MANUFACTURER?.replaceFirstChar { it.uppercase() } ?: ""
@@ -277,5 +281,32 @@ class AppPreferences @Inject constructor(
     fun clearChannelRetention(channelId: String) {
         prefs.edit().remove(KEY_RETENTION_MS_PREFIX + channelId).apply()
         _retentionVersion.value += 1
+    }
+
+    /**
+     * Returns a stable ephemeral retryNonce for an in-progress QR initialization attempt
+     * (so network retries from the same device succeed while blocking replays from other devices).
+     */
+    @Synchronized
+    fun getOrCreateInitRetryNonce(scopeKey: String): String {
+        val prefKey = KEY_INIT_NONCE_PREFIX + sha256Hex(scopeKey)
+        val existing = prefs.getString(prefKey, null)
+        if (!existing.isNullOrBlank()) return existing
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        prefs.edit().putString(prefKey, nonce).apply()
+        return nonce
+    }
+
+    @Synchronized
+    fun clearInitRetryNonce(scopeKey: String) {
+        val prefKey = KEY_INIT_NONCE_PREFIX + sha256Hex(scopeKey)
+        prefs.edit().remove(prefKey).apply()
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 }

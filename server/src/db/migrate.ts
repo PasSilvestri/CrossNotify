@@ -186,4 +186,36 @@ export function runMigrations(db: Database.Database): void {
     applyMigration5();
     console.log('[db] Applied migration 005_subscriber_app_version.sql');
   }
+
+  // Migration 6
+  if (!appliedSet.has(6)) {
+    let sql: string | null = null;
+    const candidatePaths = [
+      path.join(__dirname, 'migrations', '006_init_retry_nonce.sql'),
+      path.join(process.cwd(), 'src', 'db', 'migrations', '006_init_retry_nonce.sql'),
+      path.join(process.cwd(), 'migrations', '006_init_retry_nonce.sql'),
+    ];
+
+    for (const p of candidatePaths) {
+      if (fs.existsSync(p)) {
+        sql = fs.readFileSync(p, 'utf8');
+        break;
+      }
+    }
+
+    if (!sql) {
+      sql = `
+        ALTER TABLE channels ADD COLUMN init_retry_nonce_hash TEXT;
+        ALTER TABLE subscribers ADD COLUMN init_retry_nonce_hash TEXT;
+      `;
+    }
+
+    const applyMigration6 = db.transaction(() => {
+      db.exec(sql!);
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(6, Date.now());
+    });
+
+    applyMigration6();
+    console.log('[db] Applied migration 006_init_retry_nonce.sql');
+  }
 }

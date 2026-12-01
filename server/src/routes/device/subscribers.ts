@@ -28,6 +28,7 @@ const SubscriberInitSchema = z.object({
   deviceModel: z.string().optional(),
   appVersion: z.string().trim().max(50).optional(),
   deliveryMode: z.enum(['battery_saver', 'immediate_preview']).optional(),
+  retryNonce: z.string().min(16).max(128).optional(),
 });
 
 const SubscriberUpdateSelfSchema = z.object({

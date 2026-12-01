@@ -8,7 +8,8 @@ data class RelayInitRequest(
     val deviceModel: String,
     val osVersion: String,
     val appVersion: String,
-    val fcmToken: String? = null
+    val fcmToken: String? = null,
+    val retryNonce: String? = null
 )
 
 @Serializable
@@ -121,7 +122,8 @@ data class SubscriberInitRequest(
     val deviceName: String,
     val deviceModel: String,
     val appVersion: String? = null,
-    val deliveryMode: String = "battery_saver"
+    val deliveryMode: String = "battery_saver",
+    val retryNonce: String? = null
 )
 
 @Serializable

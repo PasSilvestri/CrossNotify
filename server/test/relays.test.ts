@@ -72,7 +72,7 @@ describe('Relay Provisioning & Device Auth (Tests 5 & 6)', () => {
     expect(channelInDb?.api_key_hash).not.toBe(qr.apiKey);
   });
 
-  it('relay/init activates the channel, and a second init is idempotent', async () => {
+  it('relay/init activates the channel, allows idempotent retry only with matching retryNonce within 15m', async () => {
     const relayRes = await request(testEnv.ctx.app)
       .post('/admin/api/relays')
       .set('Cookie', authCookie)
@@ -82,6 +82,7 @@ describe('Relay Provisioning & Device Auth (Tests 5 & 6)', () => {
       apiKey: relayRes.body.qrPayload.apiKey,
       channelId: relayRes.body.channelId,
     };
+    const retryNonce = 'relay_nonce_0123456789abcdef';
 
     // First init: pending -> active
     const init1 = await request(testEnv.ctx.app)
@@ -92,6 +93,8 @@ describe('Relay Provisioning & Device Auth (Tests 5 & 6)', () => {
         deviceModel: 'Google Pixel 8 Pro',
         osVersion: 'Android 16',
         appVersion: '1.0.0',
+        fcmToken: 'relay_fcm_1',
+        retryNonce,
       });
 
     expect(init1.status).toBe(200);
@@ -102,17 +105,50 @@ describe('Relay Provisioning & Device Auth (Tests 5 & 6)', () => {
     expect(channel1?.status).toBe('active');
     expect(channel1?.relay_device_name).toBe('Pixel 8 Pro');
 
-    // Second init: idempotent update
+    // Second init with matching retryNonce within 15m succeeds
     const init2 = await request(testEnv.ctx.app)
       .post('/api/v1/relay/init')
       .set('Authorization', `Bearer ${apiKey}`)
       .send({
         deviceName: 'Pixel 8 Pro Updated',
+        fcmToken: 'relay_fcm_1',
+        retryNonce,
       });
 
     expect(init2.status).toBe(200);
     const channel2 = testEnv.ctx.services.channelService.getChannelById(channelId);
     expect(channel2?.relay_device_name).toBe('Pixel 8 Pro Updated');
+
+    // Replay without retryNonce or with wrong retryNonce is rejected (409)
+    const missingNonce = await request(testEnv.ctx.app)
+      .post('/api/v1/relay/init')
+      .set('Authorization', `Bearer ${apiKey}`)
+      .send({ deviceName: 'Attacker Device', fcmToken: 'relay_fcm_attacker' });
+    expect(missingNonce.status).toBe(409);
+    expect(missingNonce.body.error).toBe('channel_already_active');
+
+    const wrongNonce = await request(testEnv.ctx.app)
+      .post('/api/v1/relay/init')
+      .set('Authorization', `Bearer ${apiKey}`)
+      .send({
+        deviceName: 'Attacker Device',
+        fcmToken: 'relay_fcm_1',
+        retryNonce: 'wrong_nonce_0123456789abcdef',
+      });
+    expect(wrongNonce.status).toBe(409);
+    expect(wrongNonce.body.error).toBe('channel_already_active');
+
+    // Retry with matching retryNonce after 15m window expires is rejected (409)
+    testEnv.ctx.db
+      .prepare('UPDATE channels SET created_at = ? WHERE channel_id = ?')
+      .run(Date.now() - 16 * 60 * 1000, channelId);
+
+    const expiredRetry = await request(testEnv.ctx.app)
+      .post('/api/v1/relay/init')
+      .set('Authorization', `Bearer ${apiKey}`)
+      .send({ deviceName: 'Pixel 8 Pro', fcmToken: 'relay_fcm_1', retryNonce });
+    expect(expiredRetry.status).toBe(409);
+    expect(expiredRetry.body.error).toBe('init_window_expired');
   });
 
   it('PUT /channels/:channelId/relay updates deviceName and dispatches relay_name_updated push to active subscribers', async () => {

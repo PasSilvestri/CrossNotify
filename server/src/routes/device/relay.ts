@@ -12,6 +12,7 @@ const RelayInitSchema = z.object({
   osVersion: z.string().optional(),
   appVersion: z.string().optional(),
   fcmToken: z.string().optional(),
+  retryNonce: z.string().min(16).max(128).optional(),
 });
 
 const RelayUpdateSchema = z.object({

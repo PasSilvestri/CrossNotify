@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { generateRelayKey } from '../crypto/tokens.js';
+import { generateRelayKey, sha256Hex, timingSafeEqualHex } from '../crypto/tokens.js';
 import { TTLS } from '../constants.js';
 import type { SettingsService } from './settingsService.js';
 import type { FirebaseAdminService } from './firebaseAdmin.js';
@@ -17,6 +17,7 @@ export interface ChannelRow {
   relay_os_version: string | null;
   relay_app_version: string | null;
   fcm_token: string | null;
+  init_retry_nonce_hash: string | null;
   created_at: number;
   pending_expires_at: number | null;
   activated_at: number | null;
@@ -164,6 +165,7 @@ export class ChannelService {
       osVersion?: string;
       appVersion?: string;
       fcmToken?: string;
+      retryNonce?: string;
     }
   ): {
     channelId: string;
@@ -183,6 +185,8 @@ export class ChannelService {
         throw { status: 410, code: 'provisioning_expired', message: 'Relay provisioning QR has expired' };
       }
 
+      const retryNonceHash = deviceInfo.retryNonce ? sha256Hex(deviceInfo.retryNonce) : null;
+
       this.db.prepare(`
         UPDATE channels SET
           status = 'active',
@@ -193,7 +197,8 @@ export class ChannelService {
           relay_device_model = ?,
           relay_os_version = ?,
           relay_app_version = ?,
-          fcm_token = ?
+          fcm_token = ?,
+          init_retry_nonce_hash = ?
         WHERE channel_id = ?
       `).run(
         now,
@@ -203,9 +208,34 @@ export class ChannelService {
         deviceInfo.osVersion || null,
         deviceInfo.appVersion || null,
         deviceInfo.fcmToken || null,
+        retryNonceHash,
         channel.channel_id
       );
     } else if (channel.status === 'active') {
+      const providedNonceHash = deviceInfo.retryNonce ? sha256Hex(deviceInfo.retryNonce) : null;
+      const nonceMatches =
+        providedNonceHash !== null &&
+        channel.init_retry_nonce_hash !== null &&
+        timingSafeEqualHex(providedNonceHash, channel.init_retry_nonce_hash);
+
+      const fcmMatches =
+        !channel.fcm_token || !deviceInfo.fcmToken || channel.fcm_token === deviceInfo.fcmToken;
+
+      if (!nonceMatches || !fcmMatches) {
+        throw {
+          status: 409,
+          code: 'channel_already_active',
+          message: 'Relay channel is already activated',
+        };
+      }
+      if (now > channel.created_at + TTLS.PENDING_CHANNEL_MS) {
+        throw {
+          status: 409,
+          code: 'init_window_expired',
+          message: 'Relay initialization retry window has expired',
+        };
+      }
+
       // Idempotent update
       this.db.prepare(`
         UPDATE channels SET

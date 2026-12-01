@@ -311,4 +311,57 @@ describe('Subscriber Key Engine & Individual Revocation (Test 9)', () => {
     expect(delAppRes.status).toBe(200);
     expect(testEnv.ctx.services.subscriberService.isSubscriberSilenced(subId, 'WhatsApp')).toBe(false);
   });
+
+  it('allows idempotent init only for matching retryNonce and fcmToken within 15m', async () => {
+    const mintRes = await request(testEnv.ctx.app)
+      .post(`/api/v1/channels/${channelId}/subscribers/keys`)
+      .set('Authorization', `Bearer ${relayKey}`);
+    expect(mintRes.status).toBe(201);
+    const subKey = mintRes.body.apiKey;
+    const subId = mintRes.body.subscriberId;
+    const retryNonce = 'sub_nonce_0123456789abcdef';
+
+    // Initial activation
+    const firstInit = await request(testEnv.ctx.app)
+      .post(`/api/v1/channels/${channelId}/subscribers/init`)
+      .set('Authorization', `Bearer ${subKey}`)
+      .send({ fcmToken: 'fcm_original', deviceName: 'Original Phone', retryNonce });
+    expect(firstInit.status).toBe(200);
+
+    // Retry with same retryNonce + fcmToken within 15m succeeds
+    const sameTokenRetry = await request(testEnv.ctx.app)
+      .post(`/api/v1/channels/${channelId}/subscribers/init`)
+      .set('Authorization', `Bearer ${subKey}`)
+      .send({ fcmToken: 'fcm_original', deviceName: 'Original Phone Renamed', retryNonce });
+    expect(sameTokenRetry.status).toBe(200);
+    expect(sameTokenRetry.body.subscriberId).toBe(subId);
+
+    // Replay with same fcmToken but missing or wrong retryNonce is rejected with 409
+    const wrongNonceReplay = await request(testEnv.ctx.app)
+      .post(`/api/v1/channels/${channelId}/subscribers/init`)
+      .set('Authorization', `Bearer ${subKey}`)
+      .send({ fcmToken: 'fcm_original', deviceName: 'Spoofed Phone', retryNonce: 'wrong_nonce_1234567890' });
+    expect(wrongNonceReplay.status).toBe(409);
+    expect(wrongNonceReplay.body.error).toBe('subscriber_already_active');
+
+    // Replay with different fcmToken is rejected with 409 even if retryNonce matches
+    const differentTokenReplay = await request(testEnv.ctx.app)
+      .post(`/api/v1/channels/${channelId}/subscribers/init`)
+      .set('Authorization', `Bearer ${subKey}`)
+      .send({ fcmToken: 'fcm_attacker', deviceName: 'Attacker Phone', retryNonce });
+    expect(differentTokenReplay.status).toBe(409);
+    expect(differentTokenReplay.body.error).toBe('subscriber_already_active');
+
+    // Simulate > 15 minutes elapsed since key creation
+    testEnv.ctx.db
+      .prepare('UPDATE subscribers SET created_at = ? WHERE subscriber_id = ?')
+      .run(Date.now() - 16 * 60 * 1000, subId);
+
+    const expiredRetry = await request(testEnv.ctx.app)
+      .post(`/api/v1/channels/${channelId}/subscribers/init`)
+      .set('Authorization', `Bearer ${subKey}`)
+      .send({ fcmToken: 'fcm_original', deviceName: 'Original Phone', retryNonce });
+    expect(expiredRetry.status).toBe(409);
+    expect(expiredRetry.body.error).toBe('init_window_expired');
+  });
 });
