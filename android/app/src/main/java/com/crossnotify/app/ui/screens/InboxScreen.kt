@@ -78,8 +78,13 @@ fun InboxScreen(viewModel: MainViewModel) {
 
     var selectedChannelFilter by remember { mutableStateOf<String?>(null) }
     var selectedNotificationId by remember { mutableStateOf<String?>(null) }
-    val selectedItem = remember(inboxItems, selectedNotificationId) {
-        selectedNotificationId?.let { id -> inboxItems.firstOrNull { it.entity.notificationId == id } }
+    var selectedThreadRef by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val selectedItem = remember(inboxItems, selectedNotificationId, selectedThreadRef) {
+        selectedNotificationId?.let { id ->
+            inboxItems.firstOrNull { it.entity.notificationId == id }
+        } ?: selectedThreadRef?.let { (chId, tKey) ->
+            inboxItems.firstOrNull { it.entity.channelId == chId && it.entity.threadKey == tKey }
+        }
     }
 
     // Download and decrypt all notifications when entering the history page or switching channel filter
@@ -254,6 +259,7 @@ fun InboxScreen(viewModel: MainViewModel) {
                                     .clickable {
                                         viewModel.markInboxItemRead(item.entity.notificationId)
                                         selectedNotificationId = item.entity.notificationId
+                                        selectedThreadRef = item.entity.threadKey?.let { item.entity.channelId to it }
                                     },
                                 colors = CardDefaults.cardColors(
                                     containerColor = when {
@@ -396,7 +402,10 @@ fun InboxScreen(viewModel: MainViewModel) {
         var actionFeedback by remember(item.entity.notificationId) { mutableStateOf<String?>(null) }
 
         AlertDialog(
-            onDismissRequest = { selectedNotificationId = null },
+            onDismissRequest = {
+                selectedNotificationId = null
+                selectedThreadRef = null
+            },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val iconBitmap = remember(pt?.icon) {
@@ -494,7 +503,10 @@ fun InboxScreen(viewModel: MainViewModel) {
                 }
             },
             confirmButton = {
-                Button(onClick = { selectedNotificationId = null }) {
+                Button(onClick = {
+                    selectedNotificationId = null
+                    selectedThreadRef = null
+                }) {
                     Text("Close")
                 }
             }

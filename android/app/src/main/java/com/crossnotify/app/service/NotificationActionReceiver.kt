@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /**
@@ -28,6 +29,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "NotifActionReceiver"
+        private const val RECEIVER_ACTION_TIMEOUT_MS = 8_500L
         const val ACTION_EXECUTE_NOTIFICATION_ACTION = "com.crossnotify.app.EXECUTE_NOTIFICATION_ACTION"
         const val EXTRA_CHANNEL_ID = "channelId"
         const val EXTRA_NOTIFICATION_ID = "notificationId"
@@ -54,24 +56,37 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val result = repository.executeRemoteAction(
-                    channelId = channelId,
-                    notificationId = notificationId,
-                    actionIndex = actionIndex,
-                    replyText = replyText
-                )
-                result.onSuccess { outcome ->
-                    when (outcome) {
-                        is CrossNotifyRepository.RemoteActionOutcome.Executed -> {
-                            Log.i(TAG, "Executed remote action $actionIndex for $notificationId")
-                        }
-                        is CrossNotifyRepository.RemoteActionOutcome.AlreadyHandled -> {
-                            showToast(appContext, "Notification was already handled")
-                        }
+                val result = withTimeoutOrNull(RECEIVER_ACTION_TIMEOUT_MS) {
+                    repository.executeRemoteAction(
+                        channelId = channelId,
+                        notificationId = notificationId,
+                        actionIndex = actionIndex,
+                        replyText = replyText
+                    )
+                }
+                if (result == null) {
+                    Log.w(TAG, "Remote action timed out for $notificationId")
+                    if (replyText != null) {
+                        repository.repostNotificationSilently(channelId, notificationId)
                     }
-                }.onFailure { err ->
-                    Log.w(TAG, "Remote action failed for $notificationId: ${err.message}")
-                    showToast(appContext, err.message ?: "Could not execute action")
+                    showToast(appContext, "Action timed out — please try again")
+                } else {
+                    result.onSuccess { outcome ->
+                        when (outcome) {
+                            is CrossNotifyRepository.RemoteActionOutcome.Executed -> {
+                                Log.i(TAG, "Executed remote action $actionIndex for $notificationId")
+                            }
+                            is CrossNotifyRepository.RemoteActionOutcome.AlreadyHandled -> {
+                                showToast(appContext, "Notification was already handled")
+                            }
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Remote action failed for $notificationId: ${err.message}")
+                        if (replyText != null) {
+                            repository.repostNotificationSilently(channelId, notificationId)
+                        }
+                        showToast(appContext, err.message ?: "Could not execute action")
+                    }
                 }
             } finally {
                 pendingResult.finish()

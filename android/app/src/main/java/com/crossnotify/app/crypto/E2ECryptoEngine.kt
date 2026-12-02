@@ -42,7 +42,9 @@ data class NotificationPlaintext(
     val origin: OriginInfo,
     val icon: String? = null,
     val image: String? = null,
-    val actions: List<NotificationActionMeta> = emptyList()
+    val actions: List<NotificationActionMeta> = emptyList(),
+    val threadKey: String? = null,
+    val silentUpdate: Boolean = false
 )
 
 @Serializable

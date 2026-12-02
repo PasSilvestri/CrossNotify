@@ -110,7 +110,8 @@ data class SubscriptionEntity(
     ],
     indices = [
         Index(value = ["channelId"]),
-        Index(value = ["receivedAt"])
+        Index(value = ["receivedAt"]),
+        Index(value = ["channelId", "threadKey"])
     ]
 )
 data class InboxEntity(
@@ -125,7 +126,8 @@ data class InboxEntity(
     val receivedAt: Long,
     val readAt: Long? = null,
     val handledAt: Long? = null,
-    val handledReason: String? = null
+    val handledReason: String? = null,
+    val threadKey: String? = null
 )
 
 @Entity(
@@ -160,4 +162,16 @@ data class SeenOriginEntity(
     @PrimaryKey
     val originId: String,
     val seenAt: Long
+)
+
+@Entity(
+    tableName = "relay_notification_map",
+    indices = [Index(value = ["sbnKey"])]
+)
+data class RelayNotificationMapEntity(
+    @PrimaryKey
+    val notificationId: String,
+    val channelId: String,
+    val sbnKey: String,
+    val createdAt: Long
 )

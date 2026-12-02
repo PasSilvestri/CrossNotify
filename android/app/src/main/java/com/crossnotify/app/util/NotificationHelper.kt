@@ -90,14 +90,18 @@ class NotificationHelper @Inject constructor(
 
     /**
      * Posts a rich local notification for an `immediate_preview` decrypted message.
+     * Groups notifications sharing the same [NotificationPlaintext.threadKey] in place.
      */
     fun postDecryptedNotification(
         subscription: SubscriptionEntity,
-        plaintext: NotificationPlaintext
+        plaintext: NotificationPlaintext,
+        silent: Boolean = false
     ) {
         if (!canPostNotifications()) return
 
         val sysChannelId = ensureSubscriptionChannel(subscription)
+        val notificationTag = plaintext.threadKey?.takeIf { it.isNotBlank() } ?: plaintext.id
+        val notificationIdInt = notificationTag.hashCode()
 
         val openIntent = Intent(context, DecryptActivity::class.java).apply {
             action = ACTION_OPEN_NOTIFICATION
@@ -108,7 +112,7 @@ class NotificationHelper @Inject constructor(
 
         val pendingIntent = PendingIntent.getActivity(
             context,
-            plaintext.id.hashCode(),
+            notificationIdInt,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -148,6 +152,11 @@ class NotificationHelper @Inject constructor(
             .setWhen(plaintext.postedAt)
             .setShowWhen(true)
             .setContentIntent(pendingIntent)
+
+        if (silent) {
+            builder.setSilent(true)
+            builder.setOnlyAlertOnce(true)
+        }
 
         if (appIconBitmap != null) {
             builder.setLargeIcon(appIconBitmap)
@@ -203,20 +212,47 @@ class NotificationHelper @Inject constructor(
         }
 
         NotificationManagerCompat.from(context).notify(
-            plaintext.id,
-            plaintext.id.hashCode(),
+            notificationTag,
+            notificationIdInt,
             builder.build()
         )
     }
 
     /**
-     * Dismisses a relayed notification from the subscriber's status bar across both
-     * `immediate_preview` (id = hashCode) and `battery_saver` FCM-posted notifications (id = 0).
+     * Returns true if a notification with [tag] is currently displayed in the status bar.
      */
-    fun cancelRelayedNotification(notificationId: String) {
+    fun isNotificationActive(tag: String): Boolean {
+        return runCatching {
+            notificationManager.activeNotifications.any { it.tag == tag }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Silently updates an already-visible status-bar notification in place (no sound/vibration)
+     * for post-reply thread updates. Does nothing if the notification is no longer in the bar.
+     */
+    fun updateNotificationSilentlyIfActive(
+        subscription: SubscriptionEntity,
+        plaintext: NotificationPlaintext
+    ) {
+        val tag = plaintext.threadKey?.takeIf { it.isNotBlank() } ?: plaintext.id
+        if (isNotificationActive(tag)) {
+            postDecryptedNotification(subscription, plaintext, silent = true)
+        }
+    }
+
+    /**
+     * Dismisses a relayed notification from the subscriber's status bar across both
+     * `immediate_preview` (tagged by `threadKey` or `notificationId`) and `battery_saver`
+     * FCM-posted notifications (id = 0).
+     */
+    fun cancelRelayedNotification(notificationId: String, threadKey: String? = null) {
         val nm = NotificationManagerCompat.from(context)
         runCatching { nm.cancel(notificationId, notificationId.hashCode()) }
         runCatching { nm.cancel(notificationId, 0) }
+        if (!threadKey.isNullOrBlank() && threadKey != notificationId) {
+            runCatching { nm.cancel(threadKey, threadKey.hashCode()) }
+        }
     }
 
     /**

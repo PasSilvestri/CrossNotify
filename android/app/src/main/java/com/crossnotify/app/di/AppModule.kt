@@ -9,6 +9,7 @@ import com.crossnotify.app.data.db.CrossNotifyDatabase
 import com.crossnotify.app.data.db.InboxDao
 import com.crossnotify.app.data.db.OutboxDao
 import com.crossnotify.app.data.db.RelayChannelDao
+import com.crossnotify.app.data.db.RelayNotificationMapDao
 import com.crossnotify.app.data.db.SeenOriginDao
 import com.crossnotify.app.data.db.ServerDao
 import com.crossnotify.app.data.db.SubscriptionDao
@@ -31,6 +32,24 @@ object AppModule {
         }
     }
 
+    private val MIGRATION_2_3 = object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE inbox ADD COLUMN threadKey TEXT")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_inbox_channelId_threadKey ON inbox(channelId, threadKey)")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS relay_notification_map (
+                    notificationId TEXT NOT NULL PRIMARY KEY,
+                    channelId TEXT NOT NULL,
+                    sbnKey TEXT NOT NULL,
+                    createdAt INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_relay_notification_map_sbnKey ON relay_notification_map(sbnKey)")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): CrossNotifyDatabase {
@@ -39,7 +58,7 @@ object AppModule {
             CrossNotifyDatabase::class.java,
             "crossnotify.db"
         )
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onOpen(db: SupportSQLiteDatabase) {
                     super.onOpen(db)
@@ -67,4 +86,8 @@ object AppModule {
 
     @Provides
     fun provideSeenOriginDao(db: CrossNotifyDatabase): SeenOriginDao = db.seenOriginDao()
+
+    @Provides
+    fun provideRelayNotificationMapDao(db: CrossNotifyDatabase): RelayNotificationMapDao =
+        db.relayNotificationMapDao()
 }

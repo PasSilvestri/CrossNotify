@@ -147,6 +147,9 @@ interface InboxDao {
     @Query("SELECT * FROM inbox WHERE notificationId = :notificationId LIMIT 1")
     suspend fun getById(notificationId: String): InboxEntity?
 
+    @Query("SELECT * FROM inbox WHERE channelId = :channelId AND threadKey = :threadKey ORDER BY receivedAt DESC LIMIT 1")
+    suspend fun getLatestByThread(channelId: String, threadKey: String): InboxEntity?
+
     @Query("SELECT * FROM inbox WHERE notificationId = :notificationId LIMIT 1")
     fun observeById(notificationId: String): Flow<InboxEntity?>
 
@@ -158,6 +161,9 @@ interface InboxDao {
 
     @Query("UPDATE inbox SET handledAt = :handledAt, handledReason = :handledReason WHERE channelId = :channelId AND notificationId = :notificationId AND handledAt IS NULL")
     suspend fun markHandled(channelId: String, notificationId: String, handledAt: Long, handledReason: String?)
+
+    @Query("UPDATE inbox SET handledAt = :handledAt, handledReason = :handledReason WHERE channelId = :channelId AND threadKey = :threadKey AND handledAt IS NULL")
+    suspend fun markHandledByThread(channelId: String, threadKey: String, handledAt: Long, handledReason: String?)
 
     @Query("UPDATE inbox SET readAt = :readAt WHERE channelId = :channelId AND readAt IS NULL")
     suspend fun markChannelRead(channelId: String, readAt: Long)
@@ -205,5 +211,26 @@ interface SeenOriginDao {
     suspend fun markSeen(origin: SeenOriginEntity)
 
     @Query("DELETE FROM seen_origins WHERE seenAt < :cutoffMs")
+    suspend fun pruneOlderThan(cutoffMs: Long)
+}
+
+@Dao
+interface RelayNotificationMapDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: RelayNotificationMapEntity)
+
+    @Query("SELECT * FROM relay_notification_map WHERE notificationId = :notificationId LIMIT 1")
+    suspend fun getById(notificationId: String): RelayNotificationMapEntity?
+
+    @Query("SELECT * FROM relay_notification_map WHERE sbnKey = :sbnKey")
+    suspend fun getBySbnKey(sbnKey: String): List<RelayNotificationMapEntity>
+
+    @Query("DELETE FROM relay_notification_map WHERE notificationId = :notificationId")
+    suspend fun deleteById(notificationId: String)
+
+    @Query("DELETE FROM relay_notification_map WHERE sbnKey = :sbnKey")
+    suspend fun deleteBySbnKey(sbnKey: String)
+
+    @Query("DELETE FROM relay_notification_map WHERE createdAt < :cutoffMs")
     suspend fun pruneOlderThan(cutoffMs: Long)
 }

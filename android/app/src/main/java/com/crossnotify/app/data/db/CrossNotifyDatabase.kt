@@ -11,9 +11,10 @@ import androidx.room.RoomDatabase
         SubscriptionEntity::class,
         InboxEntity::class,
         OutboxEntity::class,
-        SeenOriginEntity::class
+        SeenOriginEntity::class,
+        RelayNotificationMapEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class CrossNotifyDatabase : RoomDatabase() {
@@ -23,4 +24,5 @@ abstract class CrossNotifyDatabase : RoomDatabase() {
     abstract fun inboxDao(): InboxDao
     abstract fun outboxDao(): OutboxDao
     abstract fun seenOriginDao(): SeenOriginDao
+    abstract fun relayNotificationMapDao(): RelayNotificationMapDao
 }

@@ -455,6 +455,8 @@ class CrossNotifyRepository @Inject constructor(
         category: String,
         postedAt: Long,
         sbnKey: String = "",
+        threadKey: String? = null,
+        silentUpdate: Boolean = false,
         actionsMeta: List<NotificationActionMeta> = emptyList(),
         rawActions: List<Notification.Action> = emptyList(),
         shouldSendForChannel: (channelId: String) -> Boolean
@@ -490,7 +492,9 @@ class CrossNotifyRepository @Inject constructor(
                     hops = 0,
                     path = listOf(channel.channelId)
                 ),
-                actions = actionsMeta
+                actions = actionsMeta,
+                threadKey = threadKey,
+                silentUpdate = silentUpdate
             )
 
             if (sbnKey.isNotBlank()) {
@@ -498,6 +502,7 @@ class CrossNotifyRepository @Inject constructor(
                     channelId = channel.channelId,
                     notificationId = notificationId,
                     sbnKey = sbnKey,
+                    packageName = packageName,
                     actions = rawActions
                 )
             }
@@ -551,13 +556,20 @@ class CrossNotifyRepository @Inject constructor(
         val now = System.currentTimeMillis()
         for (item in parsed) {
             if (item.id.isBlank()) continue
+            val existing = inboxDao.getById(item.id)
+            val handledAt = item.at ?: now
+            val handledReason = item.r ?: "dismissed"
             inboxDao.markHandled(
                 channelId = channelId,
                 notificationId = item.id,
-                handledAt = item.at ?: now,
-                handledReason = item.r ?: "dismissed"
+                handledAt = handledAt,
+                handledReason = handledReason
             )
-            notificationHelper.cancelRelayedNotification(item.id)
+            val threadKey = existing?.threadKey
+            if (!threadKey.isNullOrBlank()) {
+                inboxDao.markHandledByThread(channelId, threadKey, handledAt, handledReason)
+            }
+            notificationHelper.cancelRelayedNotification(item.id, threadKey)
         }
     }
 
@@ -664,6 +676,8 @@ class CrossNotifyRepository @Inject constructor(
 
         val subApiKey = cryptoManager.unwrapString(sub.apiKeyEnc)
         val service = apiClient.serviceFor(server.url, server.insecureHttpAccepted)
+        val existingInbox = inboxDao.getById(notificationId)
+        val threadKey = existingInbox?.threadKey
 
         try {
             val response = apiClient.unwrapResponse(
@@ -678,17 +692,35 @@ class CrossNotifyRepository @Inject constructor(
                     )
                 )
             )
+            if (!response.dispatched) {
+                throw IllegalStateException("Relay device could not be reached to execute action")
+            }
             val handledAt = if (response.handledAt > 0L) response.handledAt else System.currentTimeMillis()
             inboxDao.markHandled(channelId, notificationId, handledAt, response.handledReason)
+            if (!threadKey.isNullOrBlank()) {
+                inboxDao.markHandledByThread(channelId, threadKey, handledAt, response.handledReason)
+            }
             inboxDao.markRead(notificationId, handledAt)
-            notificationHelper.cancelRelayedNotification(notificationId)
+            notificationHelper.cancelRelayedNotification(notificationId, threadKey)
             RemoteActionOutcome.Executed(handledAt)
         } catch (apiErr: CrossNotifyApiException) {
             when {
                 apiErr.httpCode == 409 && apiErr.errorCode == "already_handled" -> {
                     val now = System.currentTimeMillis()
                     inboxDao.markHandled(channelId, notificationId, now, "dismissed")
-                    notificationHelper.cancelRelayedNotification(notificationId)
+                    if (!threadKey.isNullOrBlank()) {
+                        inboxDao.markHandledByThread(channelId, threadKey, now, "dismissed")
+                    }
+                    notificationHelper.cancelRelayedNotification(notificationId, threadKey)
+                    RemoteActionOutcome.AlreadyHandled(now, "dismissed")
+                }
+                apiErr.httpCode == 404 && apiErr.errorCode == "notification_not_found" -> {
+                    val now = System.currentTimeMillis()
+                    inboxDao.markHandled(channelId, notificationId, now, "dismissed")
+                    if (!threadKey.isNullOrBlank()) {
+                        inboxDao.markHandledByThread(channelId, threadKey, now, "dismissed")
+                    }
+                    notificationHelper.cancelRelayedNotification(notificationId, threadKey)
                     RemoteActionOutcome.AlreadyHandled(now, "dismissed")
                 }
                 apiErr.httpCode == 403 && apiErr.errorCode == "actions_not_allowed" -> {
@@ -702,6 +734,17 @@ class CrossNotifyRepository @Inject constructor(
                 else -> throw apiErr
             }
         }
+    }
+
+    /**
+     * Re-posts an existing inbox notification silently (no sound/vibration) so that a failed or
+     * timed-out inline RemoteInput reply clears its spinning progress indicator in the shade.
+     */
+    suspend fun repostNotificationSilently(channelId: String, notificationId: String) {
+        val sub = subscriptionDao.getById(channelId) ?: return
+        val entity = inboxDao.getById(notificationId) ?: return
+        val plaintext = decryptInboxEntity(entity, sub) ?: return
+        notificationHelper.postDecryptedNotification(sub, plaintext, silent = true)
     }
 
     private suspend fun enqueueEncryptedToOutbox(
@@ -1283,7 +1326,7 @@ class CrossNotifyRepository @Inject constructor(
         if (existingInbox != null) {
             if (handledAt != null && existingInbox.handledAt == null) {
                 inboxDao.markHandled(channelId, notificationId, handledAt, handledReason)
-                notificationHelper.cancelRelayedNotification(notificationId)
+                notificationHelper.cancelRelayedNotification(notificationId, existingInbox.threadKey)
             }
             if (updateSyncCursor && receivedAt > 0L) {
                 subscriptionDao.updateLastReceivedAt(channelId, receivedAt)
@@ -1310,6 +1353,13 @@ class CrossNotifyRepository @Inject constructor(
 
         val originId = plaintext.origin.id.ifBlank { notificationId }
         val alreadySeenOrigin = seenOriginDao.hasSeen(originId)
+        val threadKey = plaintext.threadKey?.takeIf { it.isNotBlank() }
+
+        val existingThreadItem = if (plaintext.silentUpdate && threadKey != null) {
+            inboxDao.getLatestByThread(channelId, threadKey)
+        } else {
+            null
+        }
 
         val inboxEntity = InboxEntity(
             notificationId = notificationId,
@@ -1320,12 +1370,21 @@ class CrossNotifyRepository @Inject constructor(
             appName = appName?.ifBlank { plaintext.app } ?: plaintext.app,
             relayTimestamp = if (relayTimestamp > 0) relayTimestamp else plaintext.postedAt,
             receivedAt = receivedAt,
-            readAt = null,
+            readAt = if (plaintext.silentUpdate) {
+                existingThreadItem?.readAt ?: System.currentTimeMillis()
+            } else {
+                null
+            },
             handledAt = handledAt,
-            handledReason = handledReason
+            handledReason = handledReason,
+            threadKey = threadKey
         )
 
         val insertedRowId = inboxDao.insertIgnore(inboxEntity)
+        if (insertedRowId != -1L && existingThreadItem != null && existingThreadItem.notificationId != notificationId) {
+            // Replace the previous thread entry in-place so the Inbox updates smoothly with the reply
+            inboxDao.deleteById(existingThreadItem.notificationId)
+        }
         if (updateSyncCursor && receivedAt > 0L) {
             subscriptionDao.updateLastReceivedAt(channelId, receivedAt)
         }
@@ -1334,7 +1393,11 @@ class CrossNotifyRepository @Inject constructor(
         val isNewMessage = insertedRowId != -1L && !alreadySeenOrigin
         if (isNewMessage) {
             if (postLocalNotification && handledAt == null) {
-                notificationHelper.postDecryptedNotification(sub, plaintext)
+                if (plaintext.silentUpdate) {
+                    notificationHelper.updateNotificationSilentlyIfActive(sub, plaintext)
+                } else {
+                    notificationHelper.postDecryptedNotification(sub, plaintext, silent = false)
+                }
             }
             // Forward to another relay channel if daisy-chaining is configured
             val targetRelayId = sub.forwardToRelayChannelId
